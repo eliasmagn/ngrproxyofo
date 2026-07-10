@@ -4,17 +4,26 @@ set -eu
 
 . /lib/functions.sh
 
-HTTP_TMP="/tmp/ngrproxy.http.conf"
-STREAM_TMP="/tmp/ngrproxy.stream.conf"
-HTTP_TARGET="/tmp/ngrproxy/generated.http.conf"
-STREAM_TARGET="/tmp/ngrproxy/generated.stream.conf"
+OUTPUT_DIR="/tmp/ngrproxy"
+HTTP_TARGET="${OUTPUT_DIR}/generated.http.conf"
+STREAM_TARGET="${OUTPUT_DIR}/generated.stream.conf"
+HTTP_TMP="${OUTPUT_DIR}/candidate.$$.http.conf"
+STREAM_TMP="${OUTPUT_DIR}/candidate.$$.stream.conf"
+HTTP_BACKUP="${OUTPUT_DIR}/previous.$$.http.conf"
+STREAM_BACKUP="${OUTPUT_DIR}/previous.$$.stream.conf"
 
 HTTP_INCLUDE_DIR="$(uci -q get ngrproxy.settings.http_include_dir || true)"
 STREAM_INCLUDE_DIR="$(uci -q get ngrproxy.settings.stream_include_dir || true)"
 [ -n "$HTTP_INCLUDE_DIR" ] || HTTP_INCLUDE_DIR="/etc/nginx/conf.d"
 [ -n "$STREAM_INCLUDE_DIR" ] || STREAM_INCLUDE_DIR="/etc/nginx/stream.d"
 
-mkdir -p "$HTTP_INCLUDE_DIR" "$STREAM_INCLUDE_DIR" /tmp
+mkdir -p "$HTTP_INCLUDE_DIR" "$STREAM_INCLUDE_DIR" "$OUTPUT_DIR"
+
+cleanup() {
+	rm -f "$HTTP_TMP" "$STREAM_TMP" "$HTTP_BACKUP" "$STREAM_BACKUP"
+}
+
+trap cleanup EXIT INT TERM
 
 : > "$HTTP_TMP"
 : > "$STREAM_TMP"
@@ -159,9 +168,35 @@ config_load ngrproxy
 config_foreach append_http_host http_host
 config_foreach append_stream_host stream_host
 
+restore_previous_config() {
+	local status="$1"
+
+	if [ -f "$HTTP_BACKUP" ]; then
+		mv "$HTTP_BACKUP" "$HTTP_TARGET"
+	else
+		rm -f "$HTTP_TARGET" "$HTTP_INCLUDE_DIR/zz-ngrproxy-generated.conf"
+	fi
+
+	if [ -f "$STREAM_BACKUP" ]; then
+		mv "$STREAM_BACKUP" "$STREAM_TARGET"
+	else
+		rm -f "$STREAM_TARGET" "$STREAM_INCLUDE_DIR/zz-ngrproxy-generated.conf"
+	fi
+
+	exit "$status"
+}
+
+[ -f "$HTTP_TARGET" ] && cp -p "$HTTP_TARGET" "$HTTP_BACKUP"
+[ -f "$STREAM_TARGET" ] && cp -p "$STREAM_TARGET" "$STREAM_BACKUP"
+
 mv "$HTTP_TMP" "$HTTP_TARGET"
 mv "$STREAM_TMP" "$STREAM_TARGET"
 ln -sf "$HTTP_TARGET" "$HTTP_INCLUDE_DIR/zz-ngrproxy-generated.conf"
 ln -sf "$STREAM_TARGET" "$STREAM_INCLUDE_DIR/zz-ngrproxy-generated.conf"
 
-nginx -t >/tmp/ngrproxy.nginx-test.log 2>&1
+if ! nginx -t >/tmp/ngrproxy.nginx-test.log 2>&1; then
+	restore_previous_config 1
+fi
+
+rm -f "$HTTP_BACKUP" "$STREAM_BACKUP"
+trap - EXIT INT TERM
