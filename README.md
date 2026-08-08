@@ -20,6 +20,7 @@ NGRProxy is an OpenWrt/LuCI app that manages nginx reverse-proxy configuration t
 - Optional PROXY protocol support for stream listeners/upstreams.
 - Legacy config migration utility (`/usr/libexec/ngrproxy/migrate.sh`).
 - Transactional renderer rollback if `nginx -t` fails.
+- Renderer-side UCI hardening validates every value before it becomes an nginx directive.
 
 ## Package layout
 - `luci-app-ngrproxy/Makefile`
@@ -62,6 +63,7 @@ The SDK helper installs LuCI feed dependencies, copies the app into `package/fee
 5. The renderer creates `/tmp/ngrproxy` on first run before writing generated output.
 6. The renderer validates the candidate config with `nginx -t` and writes details to `/tmp/ngrproxy.nginx-test.log`.
 7. If `nginx -t` fails, NGRProxy restores the previous generated files when present, or removes newly-created generated files/symlinks when no previous files existed.
+8. Before writing a directive, the renderer validates hosts, ports, schemes, listener addresses, ACL IP/CIDR entries, and absolute certificate/key/CA paths. Unsafe nginx grammar characters, quotes, and whitespace are rejected with the affected UCI section in the error message.
 
 ## Configuration notes
 - For `http_host`, enable at least one of `listen_http` or `listen_https`.

@@ -19,6 +19,7 @@
 - [x] Align SDK package test runner with LuCI feed package layout.
 - [x] Document enabled-service migration behavior.
 - [x] Mark `README.md` as canonical and reduce lowercase `readme.md` drift.
+- [x] Harden renderer-side UCI handling with directive-specific validation before nginx config output.
 
 ## Next
 - [ ] Execute SDK tests on real target SDK directories (23.05 / 24.10 / snapshot).

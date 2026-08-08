@@ -5,6 +5,7 @@
 - Split `http_host` and `stream_host` service classes.
 - Enforced HTTPS upstream trust requirements.
 - Transactional renderer rollback protects the active generated config when nginx validation fails.
+- Renderer-side UCI validation prevents unsafe or malformed values from reaching generated nginx directives.
 
 ## Phase 2 — LAN usability (Done)
 - Upstream selection from static and dynamic DHCP lease sources.

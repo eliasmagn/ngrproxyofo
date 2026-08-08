@@ -40,6 +40,91 @@ require_file() {
 	}
 }
 
+# Keep UCI data as a single nginx token.  The directive-specific validators
+# below deliberately use allowlists as well, but this common check makes the
+# characters that can alter nginx's configuration grammar explicit.
+validate_token() {
+	case "$1" in
+		""|*[[:space:]]*|*';'*|*'{'*|*'}'*|*'"'*|*"'"*) return 1 ;;
+	esac
+}
+
+validate_host() {
+	local inner
+	validate_token "$1" || return 1
+	case "$1" in
+		\[*\]) inner="${1#\[}"; inner="${inner%\]}"; validate_ipv6 "$inner" ;;
+		*[!A-Za-z0-9._-]*|.*|*.|*..*) return 1 ;;
+		*[!0-9.]*) return 0 ;;
+		*.*) validate_ipv4 "$1" ;;
+		*) return 0 ;;
+	esac
+}
+
+validate_port() {
+	validate_token "$1" || return 1
+	case "$1" in *[!0-9]*|"") return 1 ;; esac
+	[ "$1" -ge 1 ] 2>/dev/null && [ "$1" -le 65535 ]
+}
+
+validate_path() {
+	validate_token "$1" || return 1
+	case "$1" in /*) return 0 ;; *) return 1 ;; esac
+}
+
+validate_ipv4() {
+	local ip="$1" old_ifs="$IFS" octet
+	case "$ip" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+	IFS=.; set -- $ip; IFS="$old_ifs"
+	[ "$#" -eq 4 ] || return 1
+	for octet in "$@"; do
+		[ "$octet" -ge 0 ] 2>/dev/null && [ "$octet" -le 255 ] || return 1
+	done
+}
+
+validate_ipv6() {
+	local value="$1"
+	case "$value" in ""|*[!0-9A-Fa-f:.]*|*:::*) return 1 ;; esac
+	case "$value" in *:*) return 0 ;; *) return 1 ;; esac
+}
+
+validate_cidr_or_ip() {
+	local value="$1" address prefix
+	validate_token "$value" || return 1
+	address="${value%/*}"
+	if [ "$address" != "$value" ]; then
+		prefix="${value##*/}"
+		case "$prefix" in ""|*[!0-9]*) return 1 ;; esac
+	else
+		prefix=""
+	fi
+	if validate_ipv4 "$address"; then
+		[ -z "$prefix" ] || [ "$prefix" -le 32 ] 2>/dev/null
+	else
+		validate_ipv6 "$address" || return 1
+		[ -z "$prefix" ] || [ "$prefix" -le 128 ] 2>/dev/null
+	fi
+}
+
+validate_listen_addr() {
+	local inner
+	validate_token "$1" || return 1
+	validate_ipv4 "$1" || case "$1" in \[*\]) inner="${1#\[}"; inner="${inner%\]}"; validate_ipv6 "$inner" ;; *) return 1 ;; esac
+}
+
+validate_scheme() {
+	case "$1" in http|https) return 0 ;; *) return 1 ;; esac
+}
+
+validation_error() {
+	echo "$1[$2]: invalid $3" >&2
+	exit 1
+}
+
+validate_acl_allow() {
+	validate_cidr_or_ip "$1" || validation_error "$ACL_SECTION_TYPE" "$ACL_SECTION" "acl_allow"
+}
+
 print_http_acl_allow() {
 	local entry="$1"
 	echo "        allow ${entry};"
@@ -77,6 +162,17 @@ append_http_host() {
 	fi
 	[ -n "$upstream_host" ] || { echo "http_host[$section]: upstream_host is required" >&2; exit 1; }
 	[ -n "$upstream_port" ] || upstream_port="8080"
+
+	validate_host "$domain" || validation_error http_host "$section" domain
+	validate_scheme "$upstream_scheme" || validation_error http_host "$section" upstream_scheme
+	validate_host "$upstream_host" || validation_error http_host "$section" upstream_host
+	validate_port "$upstream_port" || validation_error http_host "$section" upstream_port
+	[ -z "$tls_cert" ] || validate_path "$tls_cert" || validation_error http_host "$section" tls_cert
+	[ -z "$tls_key" ] || validate_path "$tls_key" || validation_error http_host "$section" tls_key
+	[ -z "$upstream_sni" ] || validate_host "$upstream_sni" || validation_error http_host "$section" upstream_sni
+	[ -z "$upstream_ca" ] || validate_path "$upstream_ca" || validation_error http_host "$section" upstream_ca
+	ACL_SECTION_TYPE="http_host" ACL_SECTION="$section"
+	config_list_foreach "$section" acl_allow validate_acl_allow
 
 	if [ "$listen_http" != "1" ] && [ "$listen_https" != "1" ]; then
 		echo "http_host[$section]: enable listen_http or listen_https" >&2
@@ -148,6 +244,13 @@ append_stream_host() {
 	fi
 	[ -n "$upstream_host" ] || { echo "stream_host[$section]: upstream_host is required" >&2; exit 1; }
 	[ -n "$upstream_port" ] || { echo "stream_host[$section]: upstream_port is required" >&2; exit 1; }
+
+	validate_listen_addr "$listen_addr" || validation_error stream_host "$section" listen_addr
+	validate_port "$listen_port" || validation_error stream_host "$section" listen_port
+	validate_host "$upstream_host" || validation_error stream_host "$section" upstream_host
+	validate_port "$upstream_port" || validation_error stream_host "$section" upstream_port
+	ACL_SECTION_TYPE="stream_host" ACL_SECTION="$section"
+	config_list_foreach "$section" acl_allow validate_acl_allow
 
 	{
 		echo "server {"
